@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+sqlalchemy
+pydantic[email]
+python-multipart
+bcrypt
+PyJWT
+mcp<2
+pandas
+requests
+streamlit
+python-dotenv
