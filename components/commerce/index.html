@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { font: 15px sans-serif; margin: 0; color: #333; }
+    button { border: 0; border-radius: 8px; padding: 10px 15px; cursor: pointer; }
+    .primary { color: white; background: #e85d04; }
+    .secondary { color: white; background: #1f2937; }
+    #status { margin-left: 8px; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    function sendValue(value) {
+      value.event_id = Date.now().toString(36) + Math.random().toString(36).slice(2);
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setComponentValue",
+        value: value,
+        dataType: "json"
+      }, "*");
+    }
+
+    function setFrameHeight() {
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setFrameHeight",
+        height: document.body.scrollHeight
+      }, "*");
+    }
+
+    function renderVoice(args) {
+      const root = document.getElementById("root");
+      root.innerHTML = '<button class="secondary" id="listen">Speak your order</button><span id="status" role="status"></span>';
+      document.getElementById("listen").addEventListener("click", function() {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+          document.getElementById("status").textContent = "Speech input is unavailable in this browser.";
+          return;
+        }
+        const recognition = new SpeechRecognition();
+        recognition.lang = args.language_tag;
+        recognition.interimResults = false;
+        recognition.onstart = function() {
+          document.getElementById("status").textContent = "Listening…";
+        };
+        recognition.onerror = function(event) {
+          document.getElementById("status").textContent = "Speech input error: " + event.error;
+        };
+        recognition.onresult = function(event) {
+          sendValue({
+            type: "voice",
+            text: event.results[0][0].transcript,
+            language_tag: args.language_tag,
+            source_language: args.source_language
+          });
+        };
+        recognition.start();
+      });
+    }
+
+    function renderSpeech(args) {
+      const root = document.getElementById("root");
+      root.innerHTML = '<button class="secondary" id="speak">Play spoken reply</button>';
+      document.getElementById("speak").addEventListener("click", function() {
+        if (!("speechSynthesis" in window)) {
+          document.getElementById("root").textContent = "Speech output is unavailable in this browser.";
+          return;
+        }
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(args.text);
+        utterance.lang = args.language_tag;
+        window.speechSynthesis.speak(utterance);
+      });
+      if (args.autoplay && "speechSynthesis" in window) {
+        const utterance = new SpeechSynthesisUtterance(args.text);
+        utterance.lang = args.language_tag;
+        window.speechSynthesis.speak(utterance);
+      }
+    }
+
+    function renderPayment(args) {
+      const root = document.getElementById("root");
+      root.innerHTML = '<button class="primary" id="pay">Pay securely by UPI or card</button><span id="status" role="status"></span>';
+      document.getElementById("pay").addEventListener("click", function() {
+        const script = document.createElement("script");
+        script.src = "https://checkout.razorpay.com/v1/checkout.js";
+        script.onerror = function() {
+          document.getElementById("status").textContent = "Razorpay Checkout could not be loaded.";
+        };
+        script.onload = function() {
+          let completed = false;
+          let pendingResponse = null;
+          const payment = args.payment;
+          const options = {
+            key: payment.key_id,
+            amount: payment.amount,
+            currency: payment.currency,
+            name: "Twiggy Genie",
+            description: "Food order",
+            order_id: payment.razorpay_order_id,
+            prefill: {
+              name: payment.customer_name,
+              email: payment.customer_email,
+              contact: payment.contact_phone
+            },
+            theme: {color: "#e85d04"},
+            config: {
+              display: {
+                blocks: {
+                  upi: {name: "Pay with UPI", instruments: [{method: "upi"}]},
+                  cards: {name: "Pay by card", instruments: [{method: "card"}]}
+                },
+                sequence: ["block.upi", "block.cards"],
+                preferences: {show_default_blocks: false}
+              }
+            },
+            handler: async function(response) {
+              pendingResponse = response;
+              await verifyPayment();
+            },
+            modal: {
+              ondismiss: function() {
+                if (!completed && !pendingResponse) {
+                  reportFailure("Checkout closed before payment completed");
+                }
+              }
+            }
+          };
+
+          async function verifyPayment() {
+            try {
+              const verification = await fetch(args.api_url + "/api/payments/verify", {
+                method: "POST",
+                headers: {
+                  "Authorization": "Bearer " + args.token,
+                  "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                  razorpay_order_id: pendingResponse.razorpay_order_id,
+                  razorpay_payment_id: pendingResponse.razorpay_payment_id,
+                  razorpay_signature: pendingResponse.razorpay_signature
+                })
+              });
+              const result = await verification.json();
+              if (!verification.ok) {
+                if (verification.status >= 500) {
+                  document.getElementById("status").textContent = result.detail || "Verification is temporarily unavailable.";
+                  const retry = document.createElement("button");
+                  retry.className = "secondary";
+                  retry.textContent = "Retry verification";
+                  retry.addEventListener("click", verifyPayment);
+                  document.getElementById("root").appendChild(retry);
+                  return;
+                }
+                await reportFailure(result.detail || "Payment verification failed.");
+                return;
+              }
+              completed = true;
+              sendValue({type: "payment_success", order_id: result.order_id});
+            } catch (error) {
+              document.getElementById("status").textContent = "Could not reach payment verification. Retry verification before paying again.";
+              const retry = document.createElement("button");
+              retry.className = "secondary";
+              retry.textContent = "Retry verification";
+              retry.addEventListener("click", verifyPayment);
+              document.getElementById("root").appendChild(retry);
+            }
+          }
+
+          async function reportFailure(reason) {
+            if (completed) return;
+            completed = true;
+            let recorded = false;
+            try {
+              const response = await fetch(args.api_url + "/api/payments/" + payment.payment_record_id + "/failed", {
+                method: "POST",
+                headers: {
+                  "Authorization": "Bearer " + args.token,
+                  "Content-Type": "application/json"
+                },
+                body: JSON.stringify({reason: reason.slice(0, 500)})
+              });
+              recorded = response.ok;
+              if (!recorded) {
+                document.getElementById("status").textContent = "Payment failed, but the status could not be saved.";
+              }
+            } catch (error) {
+              document.getElementById("status").textContent = "Payment failed, but the server could not be reached to save the status.";
+            } finally {
+              sendValue({type: "payment_failed", reason: reason, recorded: recorded});
+            }
+          }
+
+          const checkout = new Razorpay(options);
+          checkout.on("payment.failed", function(response) {
+            const reason = response.error && response.error.description
+              ? response.error.description
+              : "Payment failed";
+            reportFailure(reason);
+          });
+          checkout.open();
+        };
+        document.head.appendChild(script);
+      });
+      setFrameHeight();
+    }
+
+    function render(args) {
+      args = args || {};
+      if (args.mode === "voice") renderVoice(args);
+      else if (args.mode === "speech") renderSpeech(args);
+      else if (args.mode === "payment") renderPayment(args);
+      setFrameHeight();
+    }
+
+    window.addEventListener("message", function(event) {
+      if (event.source === window.parent && event.data && event.data.type === "streamlit:render") {
+        render(event.data.args);
+      }
+    });
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:componentReady",
+      apiVersion: 1
+    }, "*");
+  </script>
+</body>
+</html>
