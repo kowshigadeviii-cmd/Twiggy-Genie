@@ -8,8 +8,8 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
-API_URL = os.getenv("TWIGGY_API_URL", "http://127.0.0.1:8001").rstrip("/")
-APP_URL = os.getenv("TWIGGY_APP_URL", "http://twiggy-genie-3.onrender.com").rstrip("/")
+API_URL = os.getenv("TWIGGY_API_URL", "https://twiggy-genie-3.onrender.com").rstrip("/")
+APP_URL = os.getenv("TWIGGY_APP_URL", "http://127.0.0.1:8501").rstrip("/")
 SPEECH_LANGUAGES = {
     "English": {"tag": "en-IN", "code": "en"},
     "Hinglish": {"tag": "hi-IN", "code": "hi"},
